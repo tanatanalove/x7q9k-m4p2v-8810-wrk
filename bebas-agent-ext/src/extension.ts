@@ -9,6 +9,7 @@ import {
   type PlanStep,
   type TimelineEntry,
   compactTaskForPersistence,
+  findFirstChangedLine,
 } from "./agentRunner";
 import {
   type AgentMode,
@@ -73,6 +74,13 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
     string,
     { absPath: string; relPath: string; before: string; existed: boolean }
   >();
+  private readonly editHighlightType = vscode.window.createTextEditorDecorationType({
+    backgroundColor: "rgba(46, 160, 67, 0.18)",
+    isWholeLine: true,
+    borderWidth: "0 0 0 2px",
+    borderStyle: "solid",
+    borderColor: "rgba(63, 185, 80, 0.75)",
+  });
   private lastUserPrompt = "";
 
   constructor(
@@ -87,6 +95,7 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
       requestApproval: (entry, diffPayload) => {
         if (diffPayload) {
           this.diffPayloads.set(entry.id, diffPayload);
+          this.openDiffInLeftColumn(entry.id, diffPayload, true).catch(() => {});
         }
         return new Promise<ApprovalDecision>((resolve) => {
           this.pendingApprovals.set(entry.id, resolve);
@@ -121,6 +130,7 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
           before: payload.before,
           existed: payload.existed,
         });
+        this.revealEditedFileOnLeft(payload).catch(() => {});
       },
       onStatus: (running, text) => {
         this.post({ type: "status", running, text });
@@ -248,6 +258,71 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
     this.editorPanel = panel;
     await this.initializeSecrets();
     await this.sendInitPayload();
+  }
+
+  private getLeftEditorColumn(): vscode.ViewColumn {
+    // Keep modified files & diffs on the left side away from the agent panel on the right
+    if (this.editorPanel && this.editorPanel.viewColumn === vscode.ViewColumn.One) {
+      return vscode.ViewColumn.Two;
+    }
+    return vscode.ViewColumn.One;
+  }
+
+  private async openDiffInLeftColumn(
+    id: string,
+    payload: { absPath: string; relPath: string; before: string; after: string },
+    preserveFocus = false,
+  ): Promise<void> {
+    const leftUri = vscode.Uri.parse(`bebas-diff:/before/${encodeURIComponent(payload.relPath)}?id=${id}`);
+    const rightUri = vscode.Uri.parse(`bebas-diff:/after/${encodeURIComponent(payload.relPath)}?id=${id}`);
+    this.diffProvider.set(leftUri, payload.before);
+    this.diffProvider.set(rightUri, payload.after);
+    await vscode.commands.executeCommand(
+      "vscode.diff",
+      leftUri,
+      rightUri,
+      `Preview Agen: ${payload.relPath}`,
+      { viewColumn: this.getLeftEditorColumn(), preserveFocus, preview: true },
+    );
+  }
+
+  private async revealEditedFileOnLeft(payload: {
+    absPath: string;
+    relPath: string;
+    before: string;
+    after: string;
+    existed: boolean;
+  }): Promise<void> {
+    if (!fs.existsSync(payload.absPath)) return;
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(payload.absPath));
+    const editor = await vscode.window.showTextDocument(doc, {
+      viewColumn: this.getLeftEditorColumn(),
+      preserveFocus: true,
+      preview: false,
+    });
+    const changedLine = findFirstChangedLine(payload.before, payload.after);
+    const pos = new vscode.Position(Math.min(changedLine, Math.max(0, doc.lineCount - 1)), 0);
+    editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+    const endLine = Math.min(doc.lineCount - 1, changedLine + 2);
+    const hiRange = new vscode.Range(pos, new vscode.Position(endLine, doc.lineAt(endLine).text.length));
+    editor.setDecorations(this.editHighlightType, [hiRange]);
+    setTimeout(() => {
+      try {
+        editor.setDecorations(this.editHighlightType, []);
+      } catch {
+        // Editor may already be closed
+      }
+    }, 4500);
+  }
+
+  public async focusRightSidebar(): Promise<void> {
+    try {
+      await vscode.commands.executeCommand("workbench.view.extension.bebas-agent-right");
+      await vscode.commands.executeCommand("bebasAgent.rightView.focus");
+      return;
+    } catch {
+      await this.openAsRightPanel();
+    }
   }
 
   public async openAsRightPanel(): Promise<void> {
@@ -433,7 +508,11 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
         : path.resolve(this.getWorkspaceRoot(), cleanRaw);
       if (fs.existsSync(target) && fs.statSync(target).isFile()) {
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
-        const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+        const editor = await vscode.window.showTextDocument(doc, {
+          viewColumn: this.getLeftEditorColumn(),
+          preserveFocus: false,
+          preview: false,
+        });
         if (lineNum > 0) {
           const pos = new vscode.Position(Math.max(0, lineNum - 1), 0);
           editor.selection = new vscode.Selection(pos, pos);
@@ -468,16 +547,7 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
       const id = String(msg.id || "");
       const payload = this.diffPayloads.get(id);
       if (!payload) return;
-      const leftUri = vscode.Uri.parse(`bebas-diff:/before/${encodeURIComponent(payload.relPath)}?id=${id}`);
-      const rightUri = vscode.Uri.parse(`bebas-diff:/after/${encodeURIComponent(payload.relPath)}?id=${id}`);
-      this.diffProvider.set(leftUri, payload.before);
-      this.diffProvider.set(rightUri, payload.after);
-      await vscode.commands.executeCommand(
-        "vscode.diff",
-        leftUri,
-        rightUri,
-        `Preview Agen: ${payload.relPath}`,
-      );
+      await this.openDiffInLeftColumn(id, payload, false);
       return;
     }
 
@@ -658,7 +728,7 @@ class BebasAgentViewProvider implements vscode.WebviewViewProvider {
   }
 
   public async triggerPromptFromEditor(prompt: string): Promise<void> {
-    await this.openAsRightPanel();
+    await this.focusRightSidebar();
     await this.runner.runTurn(prompt);
     await this.persistActiveTask();
   }
@@ -706,15 +776,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const statusBtn = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 1000);
   statusBtn.text = "$(sparkle) Bebas Agent";
-  statusBtn.tooltip = "Buka Bebas AI Agent di Panel Kanan (Ctrl+Alt+B)";
+  statusBtn.tooltip = "Buka Bebas AI Agent di Sidebar Kanan seperti Antigravity (Ctrl+Alt+B)";
   statusBtn.backgroundColor = new vscode.ThemeColor("statusBarItem.prominentBackground");
-  statusBtn.command = "bebasAgent.openAsPanel";
+  statusBtn.command = "bebasAgent.focus";
   statusBtn.show();
   context.subscriptions.push(statusBtn);
 
   context.subscriptions.push(
     vscode.commands.registerCommand("bebasAgent.focus", () => {
-      provider.openAsRightPanel().catch(() => {});
+      provider.focusRightSidebar().catch(() => {});
     }),
     vscode.commands.registerCommand("bebasAgent.openAsPanel", () => {
       provider.openAsRightPanel().catch(() => {});
@@ -756,15 +826,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
-  // Offer 1-click launch toast on startup so user always knows where to click
-  vscode.window
-    .showInformationMessage(
-      "Bebas AI Agent aktif! Klik '✦ Bebas Agent' di kanan bawah status bar (atau Ctrl+Alt+B).",
-      "Buka di Kanan",
-    )
-    .then((choice) => {
-      if (choice === "Buka di Kanan") provider.openAsRightPanel().catch(() => {});
-    });
+  // Auto-open Bebas Agent in the right sidebar (like Antigravity) on startup
+  provider.focusRightSidebar().catch(() => {});
 
   // Check ~/.bebas-ai.json quietly so first launch notices missing config if needed
   const cliCfg = readCliFallbackConfig();

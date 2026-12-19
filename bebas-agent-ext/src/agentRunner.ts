@@ -69,6 +69,16 @@ function isPoisonedEmptyReplyMessage(m: GatewayChatMessage): boolean {
   );
 }
 
+export function findFirstChangedLine(before: string, after: string): number {
+  const bLines = String(before || "").split(/\r?\n/);
+  const aLines = String(after || "").split(/\r?\n/);
+  const max = Math.max(bLines.length, aLines.length);
+  for (let i = 0; i < max; i += 1) {
+    if (bLines[i] !== aLines[i]) return Math.min(i, Math.max(0, aLines.length - 1));
+  }
+  return 0;
+}
+
 export function sanitizeRestoredPlan(plan: PlanStep[]): PlanStep[] {
   if (!Array.isArray(plan)) return [];
   return plan

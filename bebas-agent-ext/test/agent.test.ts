@@ -7,6 +7,7 @@ import {
   AgentRunner,
   compactTaskForPersistence,
   compressOldToolOutputs,
+  findFirstChangedLine,
   normalizePlanSteps,
   sanitizeRestoredPlan,
   sanitizeRestoredTimeline,
@@ -896,5 +897,11 @@ describe("Bebas Agent IDE Extension", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("finds first changed line accurately for auto-opening edited files on the left editor", () => {
+    assert.equal(findFirstChangedLine("a\nb\nc\n", "a\nB\nc\n"), 1);
+    assert.equal(findFirstChangedLine("line1\nline2", "line1\nline2\nline3"), 2);
+    assert.equal(findFirstChangedLine("same", "same"), 0);
   });
 });
