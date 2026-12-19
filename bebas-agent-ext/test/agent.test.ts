@@ -16,6 +16,7 @@ import {
 import { readCliFallbackConfig, resolveEffectiveConfig } from "../src/config";
 import {
   callChatCompletion,
+  fetchGatewayModels,
   isTinyLocalModel,
   parseToolCalls,
   resetLocalOllamaCache,
@@ -998,5 +999,48 @@ describe("Bebas Agent IDE Extension", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("filters model dropdown to only connected working models (Codex + active cloud + live local Ollama)", async () => {
+    const models = await fetchGatewayModels(
+      {
+        baseUrl: "https://ai.falahw.my.id",
+        apiKey: "sk-bebas-mock",
+        mode: "auto",
+        model: "bebas/auto",
+        autoApproveWrites: false,
+        autoApproveCommands: false,
+      },
+      async (url) => {
+        const u = String(url);
+        if (u.endsWith("/api/tags")) {
+          return Response.json({ models: [{ name: "qwen2.5-coder:1.5b" }] });
+        }
+        return Response.json({
+          data: [
+            { id: "beli/modul", owned_by: "router" },
+            { id: "bebas/auto", owned_by: "router" },
+            { id: "bebas/coding-auto", owned_by: "router" },
+            { id: "groq/llama-3.3-70b-versatile", owned_by: "groq" },
+            { id: "cerebras/qwen-3-32b", owned_by: "cerebras" },
+            { id: "venice/venice-uncensored", owned_by: "venice" },
+            { id: "gemini/gemini-3.6-flash", owned_by: "gemini" },
+            { id: "openrouter/openrouter/free", owned_by: "openrouter" },
+            { id: "@cf/qwen/qwen2.5-coder-32b-instruct", owned_by: "cloudflare" },
+            { id: "custom/dolphin3:8b", owned_by: "custom" },
+          ],
+        });
+      },
+    );
+    const ids = models.map((m) => m.id);
+    assert.deepEqual(ids, [
+      "codex/chatgpt",
+      "bebas/auto",
+      "bebas/coding-auto",
+      "gemini/gemini-3.6-flash",
+      "openrouter/openrouter/free",
+      "@cf/qwen/qwen2.5-coder-32b-instruct",
+      "custom/qwen2.5-coder:1.5b",
+    ]);
   });
 });

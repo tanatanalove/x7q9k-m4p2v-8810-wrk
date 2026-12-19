@@ -163,7 +163,8 @@ details.thought-box pre{margin:5px 0 0;padding:8px;border-radius:8px;background:
 .composer-box:focus-within{border-color:var(--accent)}
 .composer-box textarea{width:100%;border:0;background:transparent;padding:2px 2px;min-height:48px;max-height:150px;resize:vertical;font-size:12.5px}
 .composer-footer{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.compact-sel{font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid var(--border);max-width:135px;text-overflow:ellipsis}
+.compact-sel{font-size:11px;padding:3px 6px;border-radius:6px;background:var(--vscode-dropdown-background,#1e222a);color:var(--vscode-dropdown-foreground,#e6edf3);border:1px solid var(--border);max-width:145px;text-overflow:ellipsis}
+.compact-sel option{background:var(--vscode-dropdown-background,#1e222a);color:var(--vscode-dropdown-foreground,#e6edf3)}
 .img-prev{position:relative;display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden}
 .img-prev img{max-height:54px;max-width:100px;object-fit:cover}
 .img-prev button{position:absolute;top:2px;right:2px;padding:0 5px;font-size:10px;background:#000b}
@@ -233,17 +234,11 @@ a:hover{text-decoration:underline}
         <button id="addContextBtn" class="ghost sm" title="Sisipkan file aktif & error">@Context</button>
         <button id="pickImgBtn" class="ghost sm" title="Lampirkan gambar/screenshot">+Img</button>
         <input id="imgInput" type="file" accept="image/*" class="hidden" />
-        <select id="modeSelect" class="compact-sel" title="Pilih Mode Agen">
+        <select id="modeSelect" class="compact-sel" title="Pilih Mode Agen Aktif">
           <option value="codex">ChatGPT Codex</option>
-          <option value="beli">Beli / Modul</option>
           <option value="auto">Auto Pintar</option>
           <option value="coding">Coding</option>
-          <option value="bebas">Mode Bebas GPU</option>
-          <option value="reasoning">Mikir 120B</option>
-          <option value="web">Web / API</option>
-          <option value="android">Android</option>
-          <option value="security">OWASP Audit</option>
-          <option value="browse">Browsing</option>
+          <option value="bebas">Ollama Lokal</option>
         </select>
         <select id="modelSelect" class="compact-sel" style="flex:1;max-width:none" title="Pilih Model atau GPU Colab"></select>
         <button id="refreshModelsBtn" class="ghost sm" title="Sync daftar model live">↻</button>
@@ -1026,15 +1021,9 @@ $("modeSelect").onchange = () => {
   uiState.mode = mode;
   const routeMap = {
     codex: "codex/chatgpt",
-    beli: "beli/modul",
     auto: "bebas/auto",
     coding: "bebas/coding-auto",
-    bebas: "bebas/uncensored",
-    reasoning: "bebas/deepseek",
-    web: "bebas/web-debug",
-    android: "bebas/android-debug",
-    security: "bebas/security-audit",
-    browse: "bebas/browse",
+    bebas: "custom/huihui_ai/qwen2.5-coder-abliterate:1.5b",
   };
   if (routeMap[mode]) {
     uiState.model = routeMap[mode];
@@ -1173,10 +1162,10 @@ window.addEventListener("message", (event) => {
       const opt = document.createElement("option");
       opt.value = m.id;
       opt.textContent =
-        m.owned_by === "custom"
-          ? "[GPU] " + m.id.replace("custom/", "")
+        m.owned_by === "ollama-local" || m.owned_by === "custom"
+          ? "[Lokal] " + m.id.replace("custom/", "")
           : m.owned_by === "codex-cli"
-            ? "[ChatGPT] " + m.id
+            ? "[ChatGPT] codex/chatgpt"
             : m.id;
       sel.appendChild(opt);
     }

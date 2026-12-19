@@ -260,19 +260,12 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 ];
 
 export const FALLBACK_MODELS: GatewayModelItem[] = [
-  { id: "codex/chatgpt", owned_by: "codex-cli", description: "ChatGPT Codex CLI (Login Akun ChatGPT Lokal)" },
-  { id: "beli/modul", owned_by: "router", description: "Beli / Modul (Claude MiraiAPI 10M)" },
-  { id: "bebas/auto", owned_by: "router", description: "Auto Pintar (Deteksi Modul Otomatis)" },
-  { id: "bebas/coding-auto", owned_by: "router", description: "Coding Auto (24h Failover Pool)" },
-  { id: "bebas/uncensored", owned_by: "router", description: "Mode Bebas Auto (Abliterated -> Dolphin -> CF)" },
-  { id: "bebas/abliterated", owned_by: "router", description: "Abliterated Only (Colab GPU)" },
-  { id: "bebas/android-debug", owned_by: "router", description: "Android App & Logcat Fixer" },
-  { id: "bebas/web-debug", owned_by: "router", description: "Website Full-Stack & Bug Fix" },
-  { id: "bebas/security-audit", owned_by: "router", description: "Audit Keamanan Web (OWASP)" },
-  { id: "bebas/browse", owned_by: "router", description: "Browsing Web Real-Time" },
-  { id: "bebas/deepseek", owned_by: "router", description: "Reasoning / Mikir 120B" },
-  { id: "@cf/qwen/qwen2.5-coder-32b-instruct", owned_by: "cloudflare", description: "Qwen 2.5 Coder 32B" },
-  { id: "@cf/openai/gpt-oss-120b", owned_by: "cloudflare", description: "GPT-OSS 120B Reasoning" },
+  { id: "codex/chatgpt", owned_by: "codex-cli", description: "ChatGPT Codex CLI (Akun ChatGPT Aktif)" },
+  { id: "bebas/auto", owned_by: "router", description: "Auto Pintar (Gemini + OpenRouter + CF)" },
+  { id: "bebas/coding-auto", owned_by: "router", description: "Coding Auto (Failover Pool)" },
+  { id: "gemini/gemini-3.6-flash", owned_by: "gemini", description: "Gemini API Aktif" },
+  { id: "openrouter/openrouter/free", owned_by: "openrouter", description: "OpenRouter Free Aktif" },
+  { id: "@cf/qwen/qwen2.5-coder-32b-instruct", owned_by: "cloudflare", description: "Cloudflare Qwen 2.5 Coder 32B" },
 ];
 
 export const KNOWN_TOOL_NAMES = new Set(AGENT_TOOLS.map((t) => t.function.name));
@@ -469,35 +462,84 @@ export function routeModelForMode(mode: AgentMode, selectedModel: string): strin
   return map[mode] || "bebas/auto";
 }
 
+const ACTIVE_GATEWAY_MODEL_IDS = new Set([
+  "bebas/auto",
+  "bebas/coding-auto",
+  "gemini/gemini-3.6-flash",
+  "openrouter/openrouter/free",
+  "@cf/qwen/qwen2.5-coder-32b-instruct",
+]);
+
+async function listLiveLocalOllamaModels(fetchImpl: typeof fetch): Promise<GatewayModelItem[]> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 900);
+    try {
+      const r = await fetchImpl("http://127.0.0.1:11434/api/tags", {
+        method: "GET",
+        signal: ctrl.signal,
+      });
+      if (!r.ok) return [];
+      const j = (await r.json()) as { models?: { name?: string }[] };
+      const out: GatewayModelItem[] = [];
+      for (const m of j.models || []) {
+        const name = typeof m?.name === "string" ? m.name.trim() : "";
+        if (!name) continue;
+        out.push({
+          id: `custom/${name}`,
+          owned_by: "ollama-local",
+          description: `Ollama Lokal (${name})`,
+        });
+      }
+      return out;
+    } finally {
+      clearTimeout(t);
+    }
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchGatewayModels(
   cfg: GatewayConfig,
   fetchImpl: typeof fetch = fetch,
 ): Promise<GatewayModelItem[]> {
-  if (!cfg.apiKey) return FALLBACK_MODELS;
+  const localModels = await listLiveLocalOllamaModels(fetchImpl);
+  const codexItem: GatewayModelItem = {
+    id: "codex/chatgpt",
+    owned_by: "codex-cli",
+    description: "ChatGPT Codex CLI (Akun ChatGPT Aktif)",
+  };
+
+  if (!cfg.apiKey) {
+    return [codexItem, ...localModels, ...FALLBACK_MODELS.filter((m) => m.id !== "codex/chatgpt")];
+  }
   try {
     const resp = await fetchImpl(`${cfg.baseUrl}/v1/models`, {
       method: "GET",
       headers: { Authorization: `Bearer ${cfg.apiKey}` },
     });
-    if (!resp.ok) return FALLBACK_MODELS;
+    if (!resp.ok) {
+      return [codexItem, ...localModels, ...FALLBACK_MODELS.filter((m) => m.id !== "codex/chatgpt")];
+    }
     const json = (await resp.json()) as { data?: GatewayModelItem[] };
-    if (!Array.isArray(json.data) || json.data.length === 0) return FALLBACK_MODELS;
-    const filtered = json.data.filter(
-      (m) => !String(m.id || "").includes("flux") && !String(m.id || "").includes("video"),
-    );
-    const hasCodex = filtered.some((m) => m.id === "codex/chatgpt");
-    return hasCodex
-      ? filtered
-      : [
-          {
-            id: "codex/chatgpt",
-            owned_by: "codex-cli",
-            description: "ChatGPT Codex CLI (Login Akun ChatGPT Lokal)",
-          },
-          ...filtered,
-        ];
+    const raw = Array.isArray(json.data) ? json.data : [];
+    const activeCloud = raw.filter((m) => ACTIVE_GATEWAY_MODEL_IDS.has(String(m.id || "")));
+    const cloudList =
+      activeCloud.length > 0
+        ? activeCloud
+        : FALLBACK_MODELS.filter((m) => m.id !== "codex/chatgpt");
+
+    const seen = new Set<string>();
+    const combined: GatewayModelItem[] = [];
+    for (const item of [codexItem, ...cloudList, ...localModels]) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      combined.push(item);
+    }
+    return combined;
   } catch {
-    return FALLBACK_MODELS;
+    return [codexItem, ...localModels, ...FALLBACK_MODELS.filter((m) => m.id !== "codex/chatgpt")];
   }
 }
 

@@ -2,7 +2,7 @@
   "name": "bebas-agent",
   "displayName": "Bebas AI Agent (Antigravity Style)",
   "description": "Autonomous coding agent sidebar ala Antigravity (read/edit file, search, diagnostics, terminal, vision screenshot, Hybrid approval) terhubung ke ai.falahw.my.id & GPU Colab unlimited.",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "publisher": "bebas",
   "engines": {
     "vscode": "^1.85.0"
