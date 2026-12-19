@@ -582,7 +582,7 @@ export function runCodexCliTurn(
   const codexBin = process.platform === "win32" ? "codex.cmd" : "codex";
   const sandbox = opts.writable ? "workspace-write" : "read-only";
   const args = opts.resume
-    ? ["exec", "resume", "--last", "--json", "--skip-git-repo-check", "--color", "never", "-"]
+    ? ["exec", "resume", "--last", "--json", "--skip-git-repo-check", "-"]
     : [
         "exec",
         "--json",
