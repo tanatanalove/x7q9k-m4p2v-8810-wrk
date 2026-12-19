@@ -539,9 +539,20 @@ export class AgentRunner {
 
         let lastUiFlush = 0;
         // Compact conversation: avoid orphaned leading tool messages, poisoned empty replies, keep latest image, and compress old tool logs
+        const maxHistoryMsgs = isTinyLocalModel(latestCfg.model) ? 8 : 44;
         let rawSlice = (
-          this.conversation.length > 44 ? this.conversation.slice(-44) : [...this.conversation]
+          this.conversation.length > maxHistoryMsgs
+            ? this.conversation.slice(-maxHistoryMsgs)
+            : [...this.conversation]
         ).filter((m) => !isPoisonedEmptyReplyMessage(m));
+        if (isTinyLocalModel(latestCfg.model)) {
+          rawSlice = rawSlice.map((m, idx) => {
+            if (idx >= rawSlice.length - 2 || typeof m.content !== "string" || m.content.length <= 1200) {
+              return m;
+            }
+            return { ...m, content: `${m.content.slice(0, 900).trimEnd()}\n... [diringkas untuk model lokal]` };
+          });
+        }
         while (rawSlice.length > 0 && rawSlice[0]?.role === "tool") {
           rawSlice.shift();
         }

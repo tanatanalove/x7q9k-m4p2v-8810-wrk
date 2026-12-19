@@ -16,7 +16,7 @@ if (-not (Test-Path $ollamaExe)) {
 }
 
 $env:OLLAMA_HOST = "127.0.0.1:11434"
-$env:OLLAMA_KEEP_ALIVE = "3m"
+$env:OLLAMA_KEEP_ALIVE = "15m"
 $env:OLLAMA_MAX_LOADED_MODELS = "1"
 $logicalCores = [Environment]::ProcessorCount
 $ollamaThreads = [Math]::Max(1, $logicalCores - 1)

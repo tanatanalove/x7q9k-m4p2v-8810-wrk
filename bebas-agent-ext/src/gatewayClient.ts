@@ -563,7 +563,12 @@ export async function callChatCompletion(
   const fetchFn = opts.fetchImpl ?? fetch;
   const chosenModel = routeModelForMode(opts.mode, opts.model);
   const useStream = Boolean(opts.stream);
-  const headersTimeoutMs = opts.mode === "beli" ? 45_000 : 60_000;
+  const headersTimeoutMs =
+    isTinyLocalModel(chosenModel) || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(cfg.baseUrl)
+      ? 120_000
+      : opts.mode === "beli"
+        ? 45_000
+        : 60_000;
   const streamIdleTimeoutMs = 45_000;
 
   const createLinkedSignal = (timeoutMs: number): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } => {
