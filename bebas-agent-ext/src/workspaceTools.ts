@@ -581,16 +581,7 @@ export function runCodexCliTurn(
   const env = buildEnrichedEnv(workspaceRoot);
   const codexBin = process.platform === "win32" ? "codex.cmd" : "codex";
   const args = opts.resume
-    ? [
-        "exec",
-        "resume",
-        "--last",
-        "--json",
-        "--skip-git-repo-check",
-        "-c",
-        'approvals_reviewer="auto_review"',
-        "-",
-      ]
+    ? ["exec", "resume", "--last", "--json", "--skip-git-repo-check"]
     : [
         "exec",
         "--json",
@@ -600,10 +591,7 @@ export function runCodexCliTurn(
         "never",
         "-C",
         workspaceRoot,
-        ...(opts.writable
-          ? ["--approve-for-me"]
-          : ["-s", "read-only", "-c", 'approvals_reviewer="auto_review"']),
-        "-",
+        ...(opts.writable ? ["--approve-for-me"] : ["-s", "read-only"]),
       ];
 
   return new Promise((resolve, reject) => {
