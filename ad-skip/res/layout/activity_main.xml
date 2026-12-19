@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:padding="24dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="AdSkip"
+        android:textSize="32sp"
+        android:textStyle="bold"
+        android:textColor="#1E3A8A"/>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Auto-skip iklan Melolo &amp; aplikasi lain"
+        android:textSize="16sp"
+        android:textColor="#4B5563"
+        android:gravity="center"/>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="32dp"
+        android:text="1. Buka Pengaturan → Aksesibilitas\n2. Aktifkan 'AdSkip Accessibility Service'\n3. Selesai — iklan tertutup otomatis"
+        android:textSize="14sp"
+        android:textColor="#6B7280"
+        android:lineSpacingExtra="4dp"
+        android:gravity="center"/>
+
+</LinearLayout>

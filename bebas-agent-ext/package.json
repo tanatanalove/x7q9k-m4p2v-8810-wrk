@@ -1,0 +1,173 @@
+{
+  "name": "bebas-agent",
+  "displayName": "Bebas AI Agent (Antigravity Style)",
+  "description": "Autonomous coding agent sidebar ala Antigravity (read/edit file, search, diagnostics, terminal, vision screenshot, Hybrid approval) terhubung ke ai.falahw.my.id & GPU Colab unlimited.",
+  "version": "1.4.5",
+  "publisher": "bebas",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Chat"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:bebasAgent.rightView",
+    "onCommand:bebasAgent.focus",
+    "onCommand:bebasAgent.openAsPanel",
+    "onCommand:bebasAgent.newTask",
+    "onCommand:bebasAgent.sendSelection",
+    "onCommand:bebasAgent.fixDiagnostics",
+    "onCommand:bebasAgent.configure"
+  ],
+  "main": "./out/src/extension.js",
+  "scripts": {
+    "build": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "npm run build && node --test out/test/agent.test.js",
+    "package": "npm run build && node scripts/pack-vsix.mjs"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "auxiliarybar": [
+        {
+          "id": "bebas-agent-right",
+          "title": "Bebas Agent",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "bebas-agent-right": [
+        {
+          "type": "webview",
+          "id": "bebasAgent.rightView",
+          "name": "Bebas AI Agent"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "bebasAgent.focus",
+        "title": "Bebas Agent: Buka Sidebar Kanan"
+      },
+      {
+        "command": "bebasAgent.openAsPanel",
+        "title": "Bebas Agent: Buka di Sebelah Kanan",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "bebasAgent.newTask",
+        "title": "Bebas Agent: Tugas / Chat Baru",
+        "icon": "$(add)"
+      },
+      {
+        "command": "bebasAgent.sendSelection",
+        "title": "Bebas Agent: Analisa / Ubah Kode Terpilih"
+      },
+      {
+        "command": "bebasAgent.fixDiagnostics",
+        "title": "Bebas Agent: Perbaiki Semua Error File Ini"
+      },
+      {
+        "command": "bebasAgent.configure",
+        "title": "Bebas Agent: Pengaturan Koneksi ai.falahw.my.id"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "bebasAgent.newTask",
+          "when": "view == bebasAgent.rightView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bebasAgent.openAsPanel",
+          "when": "view == bebasAgent.rightView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "bebasAgent.configure",
+          "when": "view == bebasAgent.rightView",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "bebasAgent.openAsPanel",
+          "group": "navigation@99"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "bebasAgent.sendSelection",
+          "when": "editorHasSelection",
+          "group": "1_modification@10"
+        },
+        {
+          "command": "bebasAgent.fixDiagnostics",
+          "group": "1_modification@11"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "bebasAgent.openAsPanel",
+        "key": "ctrl+alt+b",
+        "mac": "cmd+alt+b"
+      }
+    ],
+    "configuration": {
+      "title": "Bebas AI Agent",
+      "properties": {
+        "bebasAgent.baseUrl": {
+          "type": "string",
+          "default": "https://ai.falahw.my.id",
+          "description": "URL Gateway Bebas AI (default: https://ai.falahw.my.id)."
+        },
+        "bebasAgent.apiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Opsional sk-bebas-... key (jika kosong otomatis membaca ~/.bebas-ai.json)."
+        },
+        "bebasAgent.defaultMode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "coding",
+            "android",
+            "web",
+            "security",
+            "browse",
+            "reasoning",
+            "bebas"
+          ],
+          "default": "auto",
+          "description": "Mode default saat memulai tugas baru."
+        },
+        "bebasAgent.defaultModel": {
+          "type": "string",
+          "default": "bebas/auto",
+          "description": "Model default (contoh: bebas/auto, bebas/uncensored, bebas/abliterated, custom/huihui_ai/qwen2.5-coder-abliterate:7b)."
+        },
+        "bebasAgent.autoApproveWrites": {
+          "type": "boolean",
+          "default": false,
+          "description": "Otomatis izinkan edit/tulis file tanpa tombol konfirmasi."
+        },
+        "bebasAgent.autoApproveCommands": {
+          "type": "boolean",
+          "default": false,
+          "description": "Otomatis izinkan perintah terminal tanpa tombol konfirmasi."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AdSkip</string>
+    <string name="accessibility_service_description">Auto-skip iklan Melolo dan aplikasi lain secara otomatis</string>
+    <style name="AppTheme" parent="android:Theme.Material.Light">
+    </style>
+</resources>

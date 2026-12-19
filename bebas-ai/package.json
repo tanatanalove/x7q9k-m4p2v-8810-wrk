@@ -1,0 +1,22 @@
+{
+  "name": "bebas-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "deploy": "npx cf deploy",
+    "types": "npx cf workers types",
+    "typecheck": "vp check",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
+    "@cloudflare/vitest-plugin": "^1.8.3",
+    "cf": "^1.1.0",
+    "typescript": "^7.0.2",
+    "vite-plus": "1.4.0",
+    "vitest": "5.0.5"
+  }
+}

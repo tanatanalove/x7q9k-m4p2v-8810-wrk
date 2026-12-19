@@ -1,0 +1,43 @@
+name: CI Bebas AI Gateway
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bebas-ai/**"
+      - ".github/workflows/ci-bebas-ai.yml"
+  pull_request:
+    paths:
+      - "bebas-ai/**"
+      - ".github/workflows/ci-bebas-ai.yml"
+  workflow_dispatch:
+
+jobs:
+  check-test-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: bebas-ai
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: bebas-ai/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run typecheck and lint
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build worker bundle
+        run: npm run build

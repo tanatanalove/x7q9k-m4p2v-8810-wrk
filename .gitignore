@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+out/
+dist/
+build/
+.wrangler/
+.cloudflare/
+*.vsix
+*.apk
+*.idsig
+*.aab
+
+# Secrets & keystores (never commit)
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.keystore
+*.jks
+*.pem
+*.key
+tokendll.txt
+.bebas-ai.json
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
