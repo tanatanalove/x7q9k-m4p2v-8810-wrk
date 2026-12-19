@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$Push,
   [string]$Message = "chore: sync local edits to CI"
 )
@@ -58,7 +58,7 @@ if ($hits.Count -gt 0) {
   Write-Error "ABORTED: Possible secret detected in:`n$($hits -join "`n")"
   exit 1
 }
-Write-Host "[OK] Clean — no secrets found." -ForegroundColor Green
+Write-Host "[OK] Clean - no secrets found." -ForegroundColor Green
 
 if ($Push) {
   Write-Host "[4/4] Committing and pushing to GitHub Actions..." -ForegroundColor Cyan
@@ -87,5 +87,5 @@ if ($Push) {
   }
   & $git -C $CiRoot push origin main
 } else {
-  Write-Host "[4/4] Sync selesai (tambahkan -Push untuk commit & trigger GitHub Actions)." -ForegroundColor Yellow
+  Write-Host "[4/4] Sync selesai (tambahkan -Push untuk commit dan trigger GitHub Actions)." -ForegroundColor Yellow
 }

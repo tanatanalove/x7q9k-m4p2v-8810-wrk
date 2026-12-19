@@ -4,6 +4,7 @@ import {
   AGENT_TOOLS,
   callChatCompletion,
   callGenerateImage,
+  isTinyLocalModel,
   type ChatContentPart,
   type GatewayChatMessage,
   type ParsedToolCall,
@@ -327,19 +328,70 @@ export class AgentRunner {
     this.callbacks.onEntryUpdate(id, patch);
   }
 
+  private findExistingFilesInPrompt(prompt: string, activeFile?: string): string[] {
+    const wantsFileContext = /\b(baca|cek|lihat|analisa|analisis|jelaskan|bug|error|perbaiki|ubah|edit|isi|file)\b/i.test(prompt);
+    if (!wantsFileContext) return [];
+    const candidates = new Set<string>();
+    const fileTokenRe = /(?:^|[\s"'`(])([a-zA-Z0-9_.-]+(?:[\\/][a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,8})(?=$|[\s"'`),.:;!?])/g;
+    for (const m of prompt.matchAll(fileTokenRe)) {
+      if (m[1]) candidates.add(m[1].replace(/\\/g, "/"));
+    }
+    if (candidates.size === 0 && activeFile) {
+      candidates.add(activeFile.replace(/\\/g, "/"));
+    }
+    const found: string[] = [];
+    for (const rel of candidates) {
+      try {
+        readFileSlice(this.workspaceRoot, rel, 1, 1);
+        found.push(rel);
+      } catch {
+        // Not an existing workspace file
+      }
+    }
+    return found;
+  }
+
+  private detectTinyRequiredTool(prompt: string): "run_command" | "list_dir" | "search_files" | "read_file" | null {
+    const p = prompt.toLowerCase();
+    if (/\b(jalankan|eksekusi|run command|run\s+node|node\s+-v|git\s+status|adb\s+devices|npm\s+(test|run)|python\s+)/.test(p)) {
+      return "run_command";
+    }
+    if (/\b(daftar file|list file|list_dir|isi folder|struktur folder)\b/.test(p)) {
+      return "list_dir";
+    }
+    if (/\b(cari teks|cari kata|search_files|temukan teks)\b/.test(p)) {
+      return "search_files";
+    }
+    return null;
+  }
+
+  private tinyToolExample(tool: "run_command" | "list_dir" | "search_files" | "read_file"): string {
+    if (tool === "run_command") return '{"name":"run_command","arguments":{"command":"node -v","cwd":"."}}';
+    if (tool === "list_dir") return '{"name":"list_dir","arguments":{"path":"."}}';
+    if (tool === "search_files") return '{"name":"search_files","arguments":{"query":"kata"}}';
+    return '{"name":"read_file","arguments":{"path":"app.js","start_line":1,"end_line":120}}';
+  }
+
   private buildSystemPrompt(mode: AgentMode, ctx: EditorContextInfo, cfg?: GatewayConfig): string {
-    const isTinyLocal = Boolean(
-      cfg &&
-        /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(cfg.baseUrl) &&
-        /:(0\.5|1\.5)b\b/i.test(cfg.model),
-    );
+    const isTinyLocal = Boolean(cfg && isTinyLocalModel(cfg.model));
     if (isTinyLocal) {
       const tinyParts = [
-        `Kamu adalah Bebas Coding Agent lokal di Windows. Workspace: ${this.workspaceRoot}`,
-        "Tools: read_file(path), edit_file(path,target,replacement), write_file(path,content), list_dir(path), search_files(query), run_command(command,cwd,timeout_sec), browser_screenshot(url).",
-        'Untuk memanggil tool, tulis JSON persis: <tool_call>{"name":"run_command","arguments":{"command":"...","cwd":"..."}}</tool_call>. Jangan mengulang perintah yang gagal tanpa edit file dulu.',
+        "Kamu adalah asisten coding lokal di Windows. SELALU jawab singkat dalam Bahasa Indonesia.",
+        `Workspace: ${this.workspaceRoot}`,
+        "Daftar tool yang valid (pilih HANYA dari 6 nama ini):",
+        '- {"name":"list_dir","arguments":{"path":"."}} -> lihat daftar file/folder',
+        '- {"name":"read_file","arguments":{"path":"nama_file","start_line":1,"end_line":120}} -> baca isi file',
+        '- {"name":"search_files","arguments":{"query":"kata"}} -> cari teks di file',
+        '- {"name":"edit_file","arguments":{"path":"nama_file","target":"teks_lama","replacement":"teks_baru"}} -> ubah bagian file',
+        '- {"name":"write_file","arguments":{"path":"nama_file","content":"isi_lengkap"}} -> buat/timpa file',
+        '- {"name":"run_command","arguments":{"command":"perintah","cwd":"."}} -> jalankan perintah terminal',
+        "Aturan wajib:",
+        "- Jika user meminta lihat folder, baca/cari/edit/tulis file, atau jalankan perintah: balas HANYA satu objek JSON tool call di atas (tanpa menebak isi file dan tanpa mengulang pertanyaan user).",
+        "- Jika user sudah menyebut nama file yang ingin dicek, langsung panggil read_file dengan path file tersebut.",
+        "- Jika sudah menerima [HASIL TOOL ...], JANGAN panggil tool yang sama lagi dan JANGAN balas kosong. Langsung jawab singkat dalam Bahasa Indonesia berdasarkan output tool tersebut.",
+        "- Jika pertanyaan hanya teori/konsep umum tanpa file/perintah, jawab langsung dalam Bahasa Indonesia biasa.",
       ];
-      if (ctx.activeFile) tinyParts.push(`File aktif: ${ctx.activeFile}`);
+      if (ctx.activeFile) tinyParts.push(`File aktif di editor: ${ctx.activeFile}`);
       return tinyParts.join("\n");
     }
 
@@ -418,9 +470,47 @@ export class AgentRunner {
     let activeDraftId: string | null = null;
     this.pendingVisionShots = [];
     this.failedCmdCounts.clear();
+    const executedToolSummaries: string[] = [];
+    const doneTinyCalls = new Set<string>();
+    let nudgedAfterEmpty = false;
+    let nudgedForToolUse = false;
+    const tinyMode = isTinyLocalModel(cfg.model);
+
+    // Pre-ground tiny local models with real file contents when user explicitly mentions an existing file
+    // (strictly read-only so small 0.5b/1.5b models never hallucinate file bugs or "file not found")
+    if (tinyMode && !imageDataUrl && cleanPrompt) {
+      const mentioned = this.findExistingFilesInPrompt(cleanPrompt, editorCtx.activeFile);
+      for (const relPath of mentioned.slice(0, 1)) {
+        const alreadyRead = this.conversation.some(
+          (m) => typeof m.content === "string" && m.content.includes(`[FILE TERBACA ${relPath}]`),
+        );
+        if (alreadyRead) continue;
+        try {
+          const readId = `tl_${crypto.randomUUID().slice(0, 8)}`;
+          this.pushEntry({
+            id: readId,
+            kind: "tool",
+            actionType: "read",
+            title: `Analyzed ${relPath}`,
+            filePath: relPath,
+            text: "Membaca file terkait untuk konteks lokal...",
+            status: "running",
+          });
+          const slice = readFileSlice(this.workspaceRoot, relPath, 1, 140);
+          this.updateEntry(readId, { text: slice, status: "done" });
+          executedToolSummaries.push(`read_file: ${relPath}`);
+          this.conversation.push({
+            role: "user",
+            content: `[FILE TERBACA ${relPath}]:\n${slice}\n\nGunakan isi file asli di atas untuk menjawab user.`,
+          });
+        } catch {
+          // Ignore unreadable paths; agent can still call read_file manually
+        }
+      }
+    }
 
     try {
-      const MAX_STEPS = cfg.mode === "beli" ? 15 : 25;
+      const MAX_STEPS = isTinyLocalModel(cfg.model) ? 6 : cfg.mode === "beli" ? 15 : 25;
       for (let step = 0; step < MAX_STEPS; step += 1) {
         if (ctrl.signal.aborted) break;
 
@@ -519,6 +609,28 @@ export class AgentRunner {
           const reasonTag = result.finishReason ? ` (finish_reason: ${result.finishReason})` : "";
 
           if (cleanText) {
+            const isTinyFinal = isTinyLocalModel(latestCfg.model) || isTinyLocalModel(result.model);
+            // Anti-hallucination guard: if a tiny local model skips tool calling on step 0 when user clearly
+            // requested a command/folder/search action, nudge once to emit the real JSON tool call.
+            if (isTinyFinal && step === 0 && !nudgedForToolUse && executedToolSummaries.length === 0) {
+              const requiredTool = this.detectTinyRequiredTool(cleanPrompt);
+              if (requiredTool) {
+                nudgedForToolUse = true;
+                this.updateEntry(draftId, {
+                  kind: "thinking",
+                  title: `Menyiapkan tool: ${requiredTool}`,
+                  text: "Mencegah tebakan tanpa tool — meminta JSON tool call asli...",
+                  meta: badge,
+                  status: "done",
+                });
+                activeDraftId = null;
+                this.conversation.push({
+                  role: "user",
+                  content: `JANGAN menebak jawaban! Panggil tool ${requiredTool} sekarang dengan membalas HANYA satu objek JSON valid, contoh: ${this.tinyToolExample(requiredTool)}`,
+                });
+                continue;
+              }
+            }
             if (reasoningText) {
               this.pushEntry({
                 id: `thk_${crypto.randomUUID().slice(0, 8)}`,
@@ -590,6 +702,42 @@ export class AgentRunner {
             return;
           }
 
+          // Local small models sometimes emit stop right after receiving a tool result; nudge once before giving up
+          if (executedToolSummaries.length > 0 && !nudgedAfterEmpty && step < MAX_STEPS - 1) {
+            nudgedAfterEmpty = true;
+            this.updateEntry(draftId, {
+              kind: "thinking",
+              title: "Merangkum hasil tool...",
+              text: "Model belum mengirim ringkasan akhir, meminta ulang secara singkat...",
+              meta: badge,
+              status: "done",
+            });
+            activeDraftId = null;
+            this.conversation.push({
+              role: "user",
+              content:
+                "Ringkas hasil tool terakhir dalam 1-2 kalimat Bahasa Indonesia saja. Jangan panggil tool lagi.",
+            });
+            continue;
+          }
+
+          if (executedToolSummaries.length > 0) {
+            const fallbackSummary = `Selesai menjalankan tool:\n${executedToolSummaries.map((s) => `- ${s}`).join("\n")}`;
+            this.settlePlanOnTurnEnd("success");
+            this.conversation.push({ role: "assistant", content: fallbackSummary });
+            this.updateEntry(draftId, {
+              kind: "assistant",
+              text: fallbackSummary,
+              meta: badge,
+              status: "done",
+              outcome: "success",
+              durationMs: elapsed,
+            });
+            activeDraftId = null;
+            this.callbacks.onStatus(false, `Succeeded • ${(elapsed / 1000).toFixed(1)}s • ${result.model}`);
+            return;
+          }
+
           const hint =
             result.finishReason === "content_filter" || result.finishReason === "safety"
               ? "Respons diblokir filter keamanan provider."
@@ -610,7 +758,33 @@ export class AgentRunner {
           return;
         }
 
-        const tcSummary = result.toolCalls.map((t) => t.name).join(", ");
+        const isTinyTurn = isTinyLocalModel(latestCfg.model) || isTinyLocalModel(result.model);
+        let callsToRun = result.toolCalls;
+        if (isTinyTurn && callsToRun.length > 1) {
+          const nonList = callsToRun.filter((c) => c.name !== "list_dir");
+          callsToRun = (nonList.length > 0 ? nonList : callsToRun).slice(0, 1);
+        } else if (isTinyTurn) {
+          callsToRun = callsToRun.slice(0, 1);
+        }
+        // Normalize unambiguous invented tool names from small local models (e.g. update_port -> edit_file)
+        if (isTinyTurn) {
+          callsToRun = callsToRun.map((tc) => {
+            const known = new Set(["update_plan", "list_dir", "search_files", "read_file", "get_diagnostics", "write_file", "edit_file", "run_command", "generate_image", "web_fetch", "web_search", "browser_screenshot"]);
+            if (known.has(tc.name)) return tc;
+            const a = tc.arguments || {};
+            if (typeof a.path === "string" && "target" in a && "replacement" in a) {
+              return { ...tc, name: "edit_file" };
+            }
+            if (typeof a.path === "string" && typeof a.content === "string") {
+              return { ...tc, name: "write_file" };
+            }
+            if (typeof a.command === "string") {
+              return { ...tc, name: "run_command" };
+            }
+            return tc;
+          });
+        }
+        const tcSummary = callsToRun.map((t) => t.name).join(", ");
         const thoughtNote = [result.reasoning?.trim(), result.cleanContent].filter(Boolean).join("\n\n");
         this.updateEntry(draftId, {
           kind: "thinking",
@@ -621,13 +795,13 @@ export class AgentRunner {
         });
         activeDraftId = null;
 
-        // Preserve assistant message with native tool_calls ONLY when XML wasn't used
-        const hasNativeToolMarkup = !result.content.includes("<tool_call>");
+        // Preserve OpenAI native tool_calls ONLY when the upstream provider actually returned native tool_calls
+        const hasNativeToolMarkup = Boolean(result.usedNativeTools);
         if (hasNativeToolMarkup) {
           this.conversation.push({
             role: "assistant",
             content: result.cleanContent || null,
-            tool_calls: result.toolCalls.map((tc) => ({
+            tool_calls: callsToRun.map((tc) => ({
               id: tc.id,
               type: "function" as const,
               function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
@@ -638,9 +812,34 @@ export class AgentRunner {
           this.conversation.push({ role: "assistant", content: result.content });
         }
 
-        for (const tc of result.toolCalls) {
+        for (const tc of callsToRun) {
           if (ctrl.signal.aborted) break;
+          const callSig = `${tc.name}::${JSON.stringify(tc.arguments || {})}`;
+          if (isTinyTurn && doneTinyCalls.has(callSig)) {
+            const summaryText = `Selesai menjalankan tool:\n${executedToolSummaries.map((s) => `- ${s}`).join("\n")}`;
+            this.settlePlanOnTurnEnd("success");
+            this.conversation.push({ role: "assistant", content: summaryText });
+            this.updateEntry(draftId, {
+              kind: "assistant",
+              text: summaryText,
+              meta: badge,
+              status: "done",
+              outcome: "success",
+              durationMs: Date.now() - turnStart,
+            });
+            activeDraftId = null;
+            this.callbacks.onStatus(false, `Succeeded • ${((Date.now() - turnStart) / 1000).toFixed(1)}s • ${result.model}`);
+            return;
+          }
           const toolOut = await this.executeToolCall(tc, latestCfg, ctrl.signal);
+          if (isTinyTurn && !toolOut.startsWith("ERROR ") && !toolOut.startsWith("[LOOP GUARD")) {
+            doneTinyCalls.add(callSig);
+          }
+          const summaryLine =
+            tc.name === "run_command"
+              ? toolOut.split(/\r?\n/).filter(Boolean).slice(-2).join(" | ").slice(0, 220)
+              : toolOut.split(/\r?\n/)[0]?.slice(0, 180) || "OK";
+          executedToolSummaries.push(`${tc.name}: ${summaryLine}`);
           if (hasNativeToolMarkup) {
             this.conversation.push({
               role: "tool",
@@ -649,9 +848,14 @@ export class AgentRunner {
               content: toolOut,
             });
           } else {
+            const followUp = isTinyTurn
+              ? tc.name === "list_dir" || tc.name === "search_files"
+                ? `\n\nBerdasarkan output di atas, sebutkan SEMUA nama file/hasil penting yang ditemukan dalam Bahasa Indonesia yang ringkas. Jangan memanggil tool yang sama lagi.`
+                : `\n\nJawab pertanyaan user secara singkat dan akurat dalam Bahasa Indonesia berdasarkan output di atas. Jangan memanggil tool yang sama lagi.`
+              : "";
             this.conversation.push({
               role: "user",
-              content: `[HASIL TOOL ${tc.name}]:\n${toolOut}`,
+              content: `[HASIL TOOL ${tc.name}]:\n${toolOut}${followUp}`,
             });
           }
         }
@@ -681,9 +885,9 @@ export class AgentRunner {
           kind: "error",
           outcome: "truncated",
           durationMs: Date.now() - turnStart,
-          text: `Reached ${cfg.mode === "beli" ? 15 : 25} steps in this turn. Click Continue to proceed.`,
+          text: `Reached ${MAX_STEPS} steps in this turn. Click Continue to proceed.`,
         });
-        this.callbacks.onStatus(false, `Paused (${cfg.mode === "beli" ? 15 : 25}-step limit)`);
+        this.callbacks.onStatus(false, `Paused (${MAX_STEPS}-step limit)`);
       }
     } catch (err) {
       if (ctrl.signal.aborted) {

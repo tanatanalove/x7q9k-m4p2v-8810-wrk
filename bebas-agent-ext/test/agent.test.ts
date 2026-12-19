@@ -13,7 +13,12 @@ import {
   type TimelineEntry,
 } from "../src/agentRunner";
 import { readCliFallbackConfig, resolveEffectiveConfig } from "../src/config";
-import { callChatCompletion, parseToolCalls, stripToolCallMarkup } from "../src/gatewayClient";
+import {
+  callChatCompletion,
+  isTinyLocalModel,
+  parseToolCalls,
+  stripToolCallMarkup,
+} from "../src/gatewayClient";
 import { renderSidebarHtml } from "../src/webviewHtml";
 import {
   captureBrowserScreenshot,
@@ -807,6 +812,87 @@ describe("Bebas Agent IDE Extension", () => {
       });
       await runner.runTurn("Cek plan");
       assert.deepEqual(runner.getState().plan, [{ title: "Jalankan test", status: "done" }]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("optimizes tiny local models: detects custom/ prefix, omits <tool_call> tag, pre-reads named file, remaps invented tool names, and prevents duplicate loops", async () => {
+    assert.equal(isTinyLocalModel("custom/huihui_ai/qwen2.5-coder-abliterate:1.5b"), true);
+    assert.equal(isTinyLocalModel("qwen2.5-coder:1.5b"), true);
+    assert.equal(isTinyLocalModel("huihui_ai/qwen2.5-coder-abliterate:0.5b"), true);
+    assert.equal(isTinyLocalModel("bebas/auto"), false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bebas-tiny-"));
+    try {
+      fs.writeFileSync(path.join(tmpDir, "config.js"), "export const PORT = 3000;\n", "utf8");
+      const seenBodies: { temperature?: number; tools?: unknown; messages: { role: string; content: unknown }[] }[] = [];
+      let call = 0;
+      const runner = new AgentRunner(tmpDir, {
+        getConfig: () => ({
+          baseUrl: "https://ai.falahw.my.id",
+          apiKey: "k",
+          mode: "bebas",
+          model: "custom/huihui_ai/qwen2.5-coder-abliterate:1.5b",
+          autoApproveWrites: true,
+          autoApproveCommands: true,
+        }),
+        getDiagnostics: async () => "",
+        getEditorContext: async () => ({ activeFile: "config.js" }),
+        onEntry: () => {},
+        onEntryUpdate: () => {},
+        onPlan: () => {},
+        onStatus: () => {},
+        requestApproval: async () => "approve",
+        fetchImpl: async (_url, init) => {
+          call += 1;
+          seenBodies.push(JSON.parse(String(init?.body || "{}")));
+          if (call === 1) {
+            return Response.json({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: '{"name":"update_port","arguments":{"path":"config.js","target":"PORT = 3000","replacement":"PORT = 8080"}}',
+                  },
+                },
+              ],
+              bebas_meta: { provider: "custom", model: "huihui_ai/qwen2.5-coder-abliterate:1.5b", module: "bebas" },
+            });
+          }
+          // Simulate tiny model repeating the exact same call a second time
+          return Response.json({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: '{"name":"edit_file","arguments":{"path":"config.js","target":"PORT = 3000","replacement":"PORT = 8080"}}',
+                },
+              },
+            ],
+            bebas_meta: { provider: "custom", model: "huihui_ai/qwen2.5-coder-abliterate:1.5b", module: "bebas" },
+          });
+        },
+      });
+
+      await runner.runTurn("Ubah PORT = 3000 di file config.js menjadi PORT = 8080.");
+      assert.equal(fs.readFileSync(path.join(tmpDir, "config.js"), "utf8"), "export const PORT = 8080;\n");
+      assert.equal(seenBodies[0].temperature, 0.1);
+      assert.equal(seenBodies[0].tools, undefined);
+      const sysText = String(seenBodies[0].messages[0]?.content || "");
+      assert.equal(sysText.includes("<tool_call>"), false, "Tiny prompt must not contain <tool_call>");
+      assert.equal(
+        seenBodies[0].messages.some((m) => String(m.content).includes("[FILE TERBACA config.js]")),
+        true,
+        "Named existing file must be pre-read for tiny local model",
+      );
+      assert.equal(
+        seenBodies[1].messages.some((m) => m.role === "tool"),
+        false,
+        "JSON text tool calls must not push role:'tool' to non-native models",
+      );
+      const finalMsg = [...runner.getState().timeline].reverse().find((e) => e.kind === "assistant");
+      assert.equal(finalMsg?.outcome, "success");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

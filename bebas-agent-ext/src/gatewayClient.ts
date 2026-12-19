@@ -47,6 +47,7 @@ export interface ChatCompletionResult {
   reasoning?: string;
   refusal?: string;
   finishReason?: string;
+  usedNativeTools?: boolean;
   toolCalls: ParsedToolCall[];
   provider: string;
   model: string;
@@ -275,13 +276,18 @@ export const FALLBACK_MODELS: GatewayModelItem[] = [
 
 export const KNOWN_TOOL_NAMES = new Set(AGENT_TOOLS.map((t) => t.function.name));
 
+export function isTinyLocalModel(modelId: string): boolean {
+  const m = String(modelId || "").toLowerCase();
+  return /:(0\.5|1\.5|2|3)b\b/i.test(m) || m.includes("tiny") || m.includes("mini");
+}
+
 function modelLikelyDisablesNativeTools(modelId: string): boolean {
   const m = modelId.toLowerCase();
   return (
     m.includes("wizard-vicuna-uncensored") ||
     m.includes("dolphin-mistral") ||
     m.includes("dolphin-llama3") ||
-    /:(0\.5|1\.5)b\b/i.test(m)
+    isTinyLocalModel(m)
   );
 }
 
@@ -539,14 +545,22 @@ export async function callChatCompletion(
     };
   };
 
+  const wantNativeTools = Boolean(
+    opts.tools?.length && !modelLikelyDisablesNativeTools(chosenModel),
+  );
+  const tinyLocal = isTinyLocalModel(chosenModel);
+
   const sendOnce = async (includeTools: boolean): Promise<Response> => {
     const body: Record<string, unknown> = {
       model: chosenModel,
       mode: opts.mode,
       stream: useStream,
-      max_tokens: opts.mode === "beli" ? 4096 : 8192,
+      max_tokens: tinyLocal ? 1024 : opts.mode === "beli" ? 4096 : 8192,
       messages: opts.messages,
     };
+    if (tinyLocal) {
+      body.temperature = 0.1;
+    }
     if (includeTools && opts.tools && opts.tools.length > 0) {
       body.tools = opts.tools;
       body.tool_choice = "auto";
@@ -573,9 +587,6 @@ export async function callChatCompletion(
     }
   };
 
-  const wantNativeTools = Boolean(
-    opts.tools?.length && !modelLikelyDisablesNativeTools(chosenModel),
-  );
   let resp = await sendOnce(wantNativeTools);
 
   if (!resp.ok && wantNativeTools) {
@@ -753,12 +764,14 @@ export async function callChatCompletion(
         ...(v.extraContent ? { extra_content: v.extraContent } : {}),
       }));
     const toolCalls = parseToolCalls(fullContent, nativeCalls);
+    const usedNativeTools = nativeCalls.some((tc) => Boolean(tc.function?.name?.trim()));
     return {
       content: fullContent,
       cleanContent: stripToolCallMarkup(fullContent),
       reasoning: fullReasoning || undefined,
       refusal: fullRefusal || undefined,
       finishReason,
+      usedNativeTools,
       toolCalls,
       provider: hdrProvider,
       model: hdrModel,
@@ -805,6 +818,7 @@ export async function callChatCompletion(
       ? firstChoice.finish_reason
       : undefined;
   const toolCalls = parseToolCalls(content, msg?.tool_calls);
+  const usedNativeTools = Array.isArray(msg?.tool_calls) && msg.tool_calls.some((tc) => Boolean(tc?.function?.name?.trim()));
   const cleanContent = stripToolCallMarkup(content);
 
   return {
@@ -813,6 +827,7 @@ export async function callChatCompletion(
     reasoning: reasoningStr,
     refusal: refusalStr,
     finishReason,
+    usedNativeTools,
     toolCalls,
     provider: resp.headers.get("X-Bebas-Provider") || data.bebas_meta?.provider || "gateway",
     model: resp.headers.get("X-Bebas-Model") || data.bebas_meta?.model || chosenModel,
