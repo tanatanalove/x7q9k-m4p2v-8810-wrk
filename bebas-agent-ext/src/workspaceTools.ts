@@ -249,6 +249,31 @@ export function previewEditFile(
   };
 }
 
+function buildEnrichedEnv(workspaceRoot: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (process.platform !== "win32") return env;
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
+  const current = String(env[pathKey] || "");
+  const existingSet = new Set(
+    current
+      .split(";")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const localApp = env.LOCALAPPDATA || "";
+  const extraCandidates = [
+    "C:\\Program Files\\nodejs",
+    "C:\\Program Files\\Git\\cmd",
+    localApp ? path.join(localApp, "Programs", "Ollama") : "",
+    localApp ? path.join(localApp, "Android", "Sdk", "platform-tools") : "",
+    path.join(workspaceRoot, "platform-tools"),
+  ].filter((dir) => dir && !existingSet.has(dir.toLowerCase()) && fs.existsSync(dir));
+  if (extraCandidates.length > 0) {
+    env[pathKey] = [...extraCandidates, current].filter(Boolean).join(";");
+  }
+  return env;
+}
+
 export function runCommandSafe(
   workspaceRoot: string,
   command: string,
@@ -267,6 +292,7 @@ export function runCommandSafe(
       cwd,
       shell: true,
       windowsHide: true,
+      env: buildEnrichedEnv(workspaceRoot),
     });
 
     let combined = "";
