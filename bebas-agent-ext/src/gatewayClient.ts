@@ -260,6 +260,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 ];
 
 export const FALLBACK_MODELS: GatewayModelItem[] = [
+  { id: "codex/chatgpt", owned_by: "codex-cli", description: "ChatGPT Codex CLI (Login Akun ChatGPT Lokal)" },
   { id: "beli/modul", owned_by: "router", description: "Beli / Modul (Claude MiraiAPI 10M)" },
   { id: "bebas/auto", owned_by: "router", description: "Auto Pintar (Deteksi Modul Otomatis)" },
   { id: "bebas/coding-auto", owned_by: "router", description: "Coding Auto (24h Failover Pool)" },
@@ -454,6 +455,7 @@ export function parseToolCalls(
 export function routeModelForMode(mode: AgentMode, selectedModel: string): string {
   if (selectedModel && selectedModel.trim()) return selectedModel.trim();
   const map: Record<AgentMode, string> = {
+    codex: "codex/chatgpt",
     beli: "beli/modul",
     auto: "bebas/auto",
     coding: "bebas/coding-auto",
@@ -480,9 +482,20 @@ export async function fetchGatewayModels(
     if (!resp.ok) return FALLBACK_MODELS;
     const json = (await resp.json()) as { data?: GatewayModelItem[] };
     if (!Array.isArray(json.data) || json.data.length === 0) return FALLBACK_MODELS;
-    return json.data.filter(
+    const filtered = json.data.filter(
       (m) => !String(m.id || "").includes("flux") && !String(m.id || "").includes("video"),
     );
+    const hasCodex = filtered.some((m) => m.id === "codex/chatgpt");
+    return hasCodex
+      ? filtered
+      : [
+          {
+            id: "codex/chatgpt",
+            owned_by: "codex-cli",
+            description: "ChatGPT Codex CLI (Login Akun ChatGPT Lokal)",
+          },
+          ...filtered,
+        ];
   } catch {
     return FALLBACK_MODELS;
   }

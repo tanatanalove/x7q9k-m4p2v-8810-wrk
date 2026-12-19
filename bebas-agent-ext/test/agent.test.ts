@@ -951,4 +951,52 @@ describe("Bebas Agent IDE Extension", () => {
     assert.equal(res.cleanContent, "Halo dari Ollama lokal!");
     resetLocalOllamaCache();
   });
+
+  it("supports ChatGPT Codex CLI mode with fresh exec, resume on follow-up, and UI dropdown option", async () => {
+    const html = renderSidebarHtml("nonce-codex", "https://example.com");
+    assert.ok(html.includes('<option value="codex">ChatGPT Codex</option>'));
+    assert.ok(html.includes('codex: "codex/chatgpt"'));
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bebas-codex-"));
+    try {
+      const calls: { prompt: string; resume?: boolean; writable?: boolean }[] = [];
+      const runner = new AgentRunner(tmpDir, {
+        getConfig: () => ({
+          baseUrl: "https://ai.falahw.my.id",
+          apiKey: "k",
+          mode: "codex",
+          model: "codex/chatgpt",
+          autoApproveWrites: true,
+          autoApproveCommands: true,
+        }),
+        getDiagnostics: async () => "",
+        getEditorContext: async () => ({ activeFile: "index.ts" }),
+        onEntry: () => {},
+        onEntryUpdate: () => {},
+        onPlan: () => {},
+        onStatus: () => {},
+        requestApproval: async () => "approve",
+        codexRunner: async (_ws, prompt, opts) => {
+          calls.push({ prompt, resume: opts.resume, writable: opts.writable });
+          opts.onProgress?.("Streaming (ChatGPT Codex)...", "Sebentar...");
+          return { text: `Balasan Codex #${calls.length}`, events: [], exitCode: 0 };
+        },
+      });
+
+      await runner.runTurn("Cek semua file proyek");
+      await runner.runTurn("Lanjutkan");
+
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].resume, false);
+      assert.equal(calls[0].writable, true);
+      assert.ok(calls[0].prompt.includes("[File aktif di editor: index.ts]"));
+      assert.equal(calls[1].resume, true);
+      const assistants = runner.getState().timeline.filter((e) => e.kind === "assistant");
+      assert.equal(assistants.length, 2);
+      assert.equal(assistants[1].text, "Balasan Codex #2");
+      assert.equal(assistants[1].outcome, "success");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -234,6 +234,7 @@ a:hover{text-decoration:underline}
         <button id="pickImgBtn" class="ghost sm" title="Lampirkan gambar/screenshot">+Img</button>
         <input id="imgInput" type="file" accept="image/*" class="hidden" />
         <select id="modeSelect" class="compact-sel" title="Pilih Mode Agen">
+          <option value="codex">ChatGPT Codex</option>
           <option value="beli">Beli / Modul</option>
           <option value="auto">Auto Pintar</option>
           <option value="coding">Coding</option>
@@ -1024,6 +1025,7 @@ $("modeSelect").onchange = () => {
   const mode = $("modeSelect").value;
   uiState.mode = mode;
   const routeMap = {
+    codex: "codex/chatgpt",
     beli: "beli/modul",
     auto: "bebas/auto",
     coding: "bebas/coding-auto",
@@ -1170,7 +1172,12 @@ window.addEventListener("message", (event) => {
     for (const m of msg.models || []) {
       const opt = document.createElement("option");
       opt.value = m.id;
-      opt.textContent = m.owned_by === "custom" ? "[GPU] " + m.id.replace("custom/", "") : m.id;
+      opt.textContent =
+        m.owned_by === "custom"
+          ? "[GPU] " + m.id.replace("custom/", "")
+          : m.owned_by === "codex-cli"
+            ? "[ChatGPT] " + m.id
+            : m.id;
       sel.appendChild(opt);
     }
     if (prev) {

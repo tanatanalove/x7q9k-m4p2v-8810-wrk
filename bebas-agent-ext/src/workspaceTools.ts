@@ -261,8 +261,10 @@ function buildEnrichedEnv(workspaceRoot: string): NodeJS.ProcessEnv {
       .filter(Boolean),
   );
   const localApp = env.LOCALAPPDATA || "";
+  const appData = env.APPDATA || "";
   const extraCandidates = [
     "C:\\Program Files\\nodejs",
+    appData ? path.join(appData, "npm") : "",
     "C:\\Program Files\\Git\\cmd",
     localApp ? path.join(localApp, "Programs", "Ollama") : "",
     localApp ? path.join(localApp, "Android", "Sdk", "platform-tools") : "",
@@ -558,4 +560,175 @@ export async function captureBrowserScreenshot(
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+export interface CodexCliResult {
+  text: string;
+  events: string[];
+  exitCode: number | null;
+}
+
+export function runCodexCliTurn(
+  workspaceRoot: string,
+  prompt: string,
+  opts: {
+    resume?: boolean;
+    writable?: boolean;
+    signal?: AbortSignal;
+    onProgress?: (statusText: string, liveText?: string) => void;
+  } = {},
+): Promise<CodexCliResult> {
+  const env = buildEnrichedEnv(workspaceRoot);
+  const codexBin = process.platform === "win32" ? "codex.cmd" : "codex";
+  const sandbox = opts.writable ? "workspace-write" : "read-only";
+  const args = opts.resume
+    ? ["exec", "resume", "--last", "--json", "--skip-git-repo-check", "--color", "never", "-"]
+    : [
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--color",
+        "never",
+        "-C",
+        workspaceRoot,
+        "-s",
+        sandbox,
+        "-",
+      ];
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(codexBin, args, {
+      cwd: workspaceRoot,
+      env,
+      shell: process.platform === "win32",
+      windowsHide: true,
+    });
+
+    let stdoutBuf = "";
+    let stderrText = "";
+    let lastAgentText = "";
+    const events: string[] = [];
+    let settled = false;
+
+    const killTree = () => {
+      try {
+        if (process.platform === "win32" && child.pid) {
+          execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+        } else {
+          child.kill("SIGTERM");
+        }
+      } catch {
+        // Ignore kill error
+      }
+    };
+
+    const onAbort = () => {
+      killTree();
+      if (!settled) {
+        settled = true;
+        reject(new Error("Canceled by user"));
+      }
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        onAbort();
+        return;
+      }
+      opts.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const handleJsonLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const ev = JSON.parse(trimmed) as Record<string, unknown>;
+        const evType = String(ev.type || "");
+        const item = ev.item as Record<string, unknown> | undefined;
+        if (evType === "item.completed" && item) {
+          const itemType = String(item.type || "");
+          if (itemType === "agent_message" && typeof item.text === "string" && item.text.trim()) {
+            lastAgentText = item.text.trim();
+            opts.onProgress?.("Codex menulis jawaban...", lastAgentText);
+          } else if (itemType === "command_execution" && typeof item.command === "string") {
+            const cmdLabel = `Command: ${item.command.slice(0, 80)}`;
+            events.push(cmdLabel);
+            opts.onProgress?.(`Codex: ${cmdLabel}`, lastAgentText || undefined);
+          } else if (itemType === "file_change") {
+            events.push("File diubah oleh Codex");
+            opts.onProgress?.("Codex mengubah file...", lastAgentText || undefined);
+          }
+        } else if (evType === "item.updated" && item && typeof item.text === "string") {
+          if (String(item.type || "") === "agent_message" && item.text.trim()) {
+            lastAgentText = item.text.trim();
+            opts.onProgress?.("Streaming (ChatGPT Codex)...", lastAgentText);
+          }
+        } else if (evType === "error" && typeof ev.message === "string") {
+          stderrText += `\n${ev.message}`;
+        }
+      } catch {
+        // Ignore non-JSON lines
+      }
+    };
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdoutBuf += chunk.toString();
+      let nl = stdoutBuf.indexOf("\n");
+      while (nl >= 0) {
+        const ln = stdoutBuf.slice(0, nl);
+        stdoutBuf = stdoutBuf.slice(nl + 1);
+        handleJsonLine(ln);
+        nl = stdoutBuf.indexOf("\n");
+      }
+    });
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrText += chunk.toString();
+      if (stderrText.length > 8000) stderrText = stderrText.slice(-8000);
+    });
+
+    child.on("error", (err) => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (settled) return;
+      settled = true;
+      reject(
+        new Error(
+          `Codex CLI tidak ditemukan (${err.message}). Pastikan '@openai/codex' terpasang dengan 'npm install -g @openai/codex'.`,
+        ),
+      );
+    });
+
+    child.on("close", (code) => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (stdoutBuf.trim()) handleJsonLine(stdoutBuf);
+      if (settled) return;
+      settled = true;
+      const errClean = stderrText.trim();
+      if (
+        code !== 0 &&
+        /not logged in|login|unauthorized|401|auth/i.test(errClean)
+      ) {
+        reject(
+          new Error(
+            "ChatGPT Codex CLI belum login. Jalankan 'codex.cmd login' di terminal (pilih Sign in with ChatGPT), lalu klik Retry.",
+          ),
+        );
+        return;
+      }
+      if (code !== 0 && !lastAgentText) {
+        reject(new Error(`Codex CLI keluar dengan kode ${code}: ${errClean.slice(0, 400) || "tanpa output"}`));
+        return;
+      }
+      resolve({
+        text: lastAgentText || errClean.slice(0, 1200) || "(Codex selesai tanpa teks balasan)",
+        events,
+        exitCode: code,
+      });
+    });
+
+    try {
+      child.stdin?.end(prompt);
+    } catch {
+      // Ignore stdin close errors
+    }
+  });
 }

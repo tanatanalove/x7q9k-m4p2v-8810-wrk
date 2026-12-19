@@ -17,8 +17,10 @@ import {
   previewEditFile,
   previewWriteFile,
   readFileSlice,
+  runCodexCliTurn,
   runCommandSafe,
   searchFilesInWorkspace,
+  type CodexCliResult,
 } from "./workspaceTools";
 
 export interface PlanStep {
@@ -239,6 +241,16 @@ export interface AgentCallbacks {
   onEntry: (entry: TimelineEntry) => void;
   onEntryUpdate: (id: string, patch: Partial<TimelineEntry>) => void;
   fetchImpl?: typeof fetch;
+  codexRunner?: (
+    workspaceRoot: string,
+    prompt: string,
+    opts: {
+      resume?: boolean;
+      writable?: boolean;
+      signal?: AbortSignal;
+      onProgress?: (statusText: string, liveText?: string) => void;
+    },
+  ) => Promise<CodexCliResult>;
 }
 
 export class AgentRunner {
@@ -253,6 +265,7 @@ export class AgentRunner {
   private sessionApproveCommands = false;
   private pendingVisionShots: { url: string; title: string; imageDataUrl: string }[] = [];
   private failedCmdCounts = new Map<string, number>();
+  private codexSessionStarted = false;
 
   constructor(workspaceRoot: string, callbacks: AgentCallbacks) {
     this.workspaceRoot = workspaceRoot;
@@ -298,6 +311,7 @@ export class AgentRunner {
     this.plan = [];
     this.sessionApproveWrites = false;
     this.sessionApproveCommands = false;
+    this.codexSessionStarted = false;
     this.callbacks.onPlan([]);
     this.callbacks.onStatus(false, "Siap");
   }
@@ -406,6 +420,7 @@ export class AgentRunner {
     }
 
     const modeNote: Record<AgentMode, string> = {
+      codex: "Mode ChatGPT Codex CLI lokal (menggunakan sesi login akun ChatGPT resmi).",
       beli: "Mode Beli/Modul (Claude MiraiAPI 10M): hemat token & bekerja presisi! Langsung ke inti, baca hanya baris yang perlu, segera berhenti dan laporkan begitu build/install/verifikasi sudah sukses (jangan muter cek ulang yang tidak perlu).",
       auto: "Gunakan tool secara otonom sesuai kebutuhan tugas (baca/cari kode sebelum edit, cek error, lalu verifikasi dengan command test).",
       coding: "Fokus implementasi & debugging bersih di workspace.",
@@ -480,6 +495,83 @@ export class AgentRunner {
     let activeDraftId: string | null = null;
     this.pendingVisionShots = [];
     this.failedCmdCounts.clear();
+
+    // Dedicated local ChatGPT Codex CLI module (uses user's official `codex login` session)
+    if (cfg.mode === "codex" || cfg.model.startsWith("codex/")) {
+      const draftId = `drf_${crypto.randomUUID().slice(0, 8)}`;
+      activeDraftId = draftId;
+      const badge = "[codex • chatgpt-cli • codex/chatgpt]";
+      this.pushEntry({
+        id: draftId,
+        kind: "assistant",
+        text: "Menghubungi ChatGPT Codex CLI lokal...",
+        meta: badge,
+        status: "running",
+      });
+      this.callbacks.onStatus(true, "Calling ChatGPT Codex CLI...");
+      try {
+        const runCodex = this.callbacks.codexRunner ?? runCodexCliTurn;
+        const promptForCodex = editorCtx.activeFile
+          ? `[File aktif di editor: ${editorCtx.activeFile}]\n${cleanPrompt}`
+          : cleanPrompt;
+        const res = await runCodex(this.workspaceRoot, promptForCodex, {
+          resume: this.codexSessionStarted,
+          writable: Boolean(cfg.autoApproveWrites || cfg.autoApproveCommands),
+          signal: ctrl.signal,
+          onProgress: (stText, liveText) => {
+            this.callbacks.onStatus(true, stText);
+            if (liveText) {
+              this.updateEntry(draftId, {
+                kind: "assistant",
+                text: liveText,
+                meta: badge,
+                status: "running",
+              });
+            }
+          },
+        });
+        this.codexSessionStarted = true;
+        const elapsed = Date.now() - turnStart;
+        const finalText = res.text || "(Tidak ada balasan teks)";
+        this.conversation.push({ role: "assistant", content: finalText });
+        this.updateEntry(draftId, {
+          kind: "assistant",
+          text: finalText,
+          meta: badge,
+          status: "done",
+          outcome: "success",
+          durationMs: elapsed,
+        });
+        activeDraftId = null;
+        this.callbacks.onStatus(false, `Succeeded • ${(elapsed / 1000).toFixed(1)}s • codex/chatgpt`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (ctrl.signal.aborted) {
+          this.updateEntry(draftId, {
+            kind: "assistant",
+            status: "done",
+            outcome: "stopped",
+            durationMs: Date.now() - turnStart,
+            text: "(Canceled by user)",
+          });
+          this.callbacks.onStatus(false, "Stopped");
+        } else {
+          this.updateEntry(draftId, {
+            kind: "error",
+            status: "failed",
+            outcome: "failed",
+            durationMs: Date.now() - turnStart,
+            text: `Failed: ${msg}`,
+          });
+          this.callbacks.onStatus(false, "Failed");
+        }
+      } finally {
+        this.running = false;
+        this.abortController = null;
+      }
+      return;
+    }
+
     const executedToolSummaries: string[] = [];
     const doneTinyCalls = new Set<string>();
     let nudgedAfterEmpty = false;
