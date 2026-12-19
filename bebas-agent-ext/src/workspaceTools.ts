@@ -580,19 +580,29 @@ export function runCodexCliTurn(
 ): Promise<CodexCliResult> {
   const env = buildEnrichedEnv(workspaceRoot);
   const codexBin = process.platform === "win32" ? "codex.cmd" : "codex";
-  const sandbox = opts.writable ? "workspace-write" : "read-only";
   const args = opts.resume
-    ? ["exec", "resume", "--last", "--json", "--skip-git-repo-check", "-"]
+    ? [
+        "exec",
+        "resume",
+        "--last",
+        "--json",
+        "--skip-git-repo-check",
+        "-c",
+        'approvals_reviewer="auto_review"',
+        "-",
+      ]
     : [
         "exec",
         "--json",
         "--skip-git-repo-check",
+        "--trust",
         "--color",
         "never",
         "-C",
         workspaceRoot,
-        "-s",
-        sandbox,
+        ...(opts.writable
+          ? ["--approve-for-me"]
+          : ["-s", "read-only", "-c", 'approvals_reviewer="auto_review"']),
         "-",
       ];
 
