@@ -18,15 +18,28 @@ if (-not (Test-Path $ollamaExe)) {
 $env:OLLAMA_HOST = "127.0.0.1:11434"
 $env:OLLAMA_KEEP_ALIVE = "3m"
 $env:OLLAMA_MAX_LOADED_MODELS = "1"
-$env:OLLAMA_NUM_THREAD = "2"
+$logicalCores = [Environment]::ProcessorCount
+$ollamaThreads = [Math]::Max(1, $logicalCores - 1)
+$env:OLLAMA_NUM_THREAD = "$ollamaThreads"
+$affinityMask = [IntPtr](([Math]::Pow(2, $ollamaThreads)) - 1)
 
 try {
   Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2 | Out-Null
   Write-Host "[OK] Ollama aktif di http://127.0.0.1:11434/v1" -ForegroundColor Green
 } catch {
-  Write-Host "Menyalakan Ollama..." -ForegroundColor Yellow
-  Start-Process -FilePath $ollamaExe -ArgumentList "serve" -WindowStyle Hidden
+  Write-Host "Menyalakan Ollama (max $ollamaThreads/$logicalCores core, BelowNormal priority)..." -ForegroundColor Yellow
+  $proc = Start-Process -FilePath $ollamaExe -ArgumentList "serve" -WindowStyle Hidden -PassThru
   Start-Sleep -Seconds 3
+  try {
+    $proc.PriorityClass = "BelowNormal"
+    $proc.ProcessorAffinity = $affinityMask
+  } catch {}
+}
+Get-Process -Name "ollama*" -ErrorAction SilentlyContinue | ForEach-Object {
+  try {
+    $_.PriorityClass = "BelowNormal"
+    $_.ProcessorAffinity = $affinityMask
+  } catch {}
 }
 
 # 2. Baca BEBAS_API_KEY otomatis dari ~/.bebas-ai.json
