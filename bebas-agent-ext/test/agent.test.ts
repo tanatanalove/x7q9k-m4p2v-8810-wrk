@@ -18,6 +18,7 @@ import {
   callChatCompletion,
   isTinyLocalModel,
   parseToolCalls,
+  resetLocalOllamaCache,
   stripToolCallMarkup,
 } from "../src/gatewayClient";
 import { renderSidebarHtml } from "../src/webviewHtml";
@@ -683,7 +684,10 @@ describe("Bebas Agent IDE Extension", () => {
         onPlan: () => {},
         onStatus: () => {},
         requestApproval: async () => "approve",
-        fetchImpl: async (_url, init) => {
+        fetchImpl: async (url, init) => {
+          if (String(url).endsWith("/api/tags")) {
+            return new Response("{}", { status: 404 });
+          }
           callIdx += 1;
           seenMessages.push(JSON.parse(String(init?.body || "{}")).messages);
           if (callIdx === 1) {
@@ -903,5 +907,48 @@ describe("Bebas Agent IDE Extension", () => {
     assert.equal(findFirstChangedLine("a\nb\nc\n", "a\nB\nc\n"), 1);
     assert.equal(findFirstChangedLine("line1\nline2", "line1\nline2\nline3"), 2);
     assert.equal(findFirstChangedLine("same", "same"), 0);
+  });
+
+  it("routes custom/ models installed in local Ollama directly to 127.0.0.1:11434 without cloud failover", async () => {
+    resetLocalOllamaCache();
+    const seenUrls: string[] = [];
+    const seenModels: string[] = [];
+    const res = await callChatCompletion(
+      {
+        baseUrl: "https://ai.falahw.my.id",
+        apiKey: "sk-bebas-mock",
+        mode: "bebas",
+        model: "custom/huihui_ai/qwen2.5-coder-abliterate:1.5b",
+        autoApproveWrites: false,
+        autoApproveCommands: false,
+      },
+      {
+        mode: "bebas",
+        model: "custom/huihui_ai/qwen2.5-coder-abliterate:1.5b",
+        stream: false,
+        messages: [{ role: "user", content: "Halo" }],
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          seenUrls.push(u);
+          if (u.endsWith("/api/tags")) {
+            return Response.json({
+              models: [{ name: "huihui_ai/qwen2.5-coder-abliterate:1.5b" }],
+            });
+          }
+          const body = JSON.parse(String(init?.body || "{}")) as { model?: string };
+          seenModels.push(String(body.model || ""));
+          return Response.json({
+            choices: [{ message: { role: "assistant", content: "Halo dari Ollama lokal!" } }],
+          });
+        },
+      },
+    );
+    assert.ok(seenUrls.includes("http://127.0.0.1:11434/api/tags"));
+    assert.ok(seenUrls.includes("http://127.0.0.1:11434/v1/chat/completions"));
+    assert.equal(seenModels[0], "huihui_ai/qwen2.5-coder-abliterate:1.5b");
+    assert.equal(res.provider, "ollama-local");
+    assert.equal(res.failover, false);
+    assert.equal(res.cleanContent, "Halo dari Ollama lokal!");
+    resetLocalOllamaCache();
   });
 });

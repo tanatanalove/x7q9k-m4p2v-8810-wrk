@@ -499,6 +499,49 @@ export interface StreamProgressDelta {
   failover: boolean;
 }
 
+let localOllamaCache: { at: number; models: Set<string> } | null = null;
+
+async function findLocalOllamaModel(
+  chosenModel: string,
+  fetchFn: typeof fetch,
+): Promise<string | null> {
+  if (!chosenModel.startsWith("custom/") && !isTinyLocalModel(chosenModel)) return null;
+  const bare = chosenModel.replace(/^custom\//i, "").trim();
+  if (!bare) return null;
+  const now = Date.now();
+  if (!localOllamaCache || now - localOllamaCache.at > 10_000) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 900);
+      try {
+        const r = await fetchFn("http://127.0.0.1:11434/api/tags", {
+          method: "GET",
+          signal: ctrl.signal,
+        });
+        if (!r.ok) {
+          localOllamaCache = { at: now, models: new Set() };
+        } else {
+          const j = (await r.json()) as { models?: { name?: string }[] };
+          const set = new Set<string>();
+          for (const m of j.models || []) {
+            if (typeof m?.name === "string" && m.name.trim()) set.add(m.name.trim());
+          }
+          localOllamaCache = { at: now, models: set };
+        }
+      } finally {
+        clearTimeout(t);
+      }
+    } catch {
+      localOllamaCache = { at: now, models: new Set() };
+    }
+  }
+  return localOllamaCache.models.has(bare) ? bare : null;
+}
+
+export function resetLocalOllamaCache(): void {
+  localOllamaCache = null;
+}
+
 export async function callChatCompletion(
   cfg: GatewayConfig,
   opts: {
@@ -550,9 +593,19 @@ export async function callChatCompletion(
   );
   const tinyLocal = isTinyLocalModel(chosenModel);
 
+  // Zero-latency direct local Ollama route: if user selected a model installed on 127.0.0.1:11434,
+  // call Ollama directly instead of hopping through cloud gateway (prevents unintended Gemini failover!)
+  const isAlreadyLocalBase = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(cfg.baseUrl);
+  const directLocalModel = !isAlreadyLocalBase
+    ? await findLocalOllamaModel(chosenModel, fetchFn)
+    : null;
+  const effectiveBaseUrl = directLocalModel ? "http://127.0.0.1:11434" : cfg.baseUrl;
+  const effectiveModel = directLocalModel || (isAlreadyLocalBase ? chosenModel.replace(/^custom\//i, "") : chosenModel);
+  const effectiveAuth = directLocalModel ? "Bearer ollama" : `Bearer ${cfg.apiKey}`;
+
   const sendOnce = async (includeTools: boolean): Promise<Response> => {
     const body: Record<string, unknown> = {
-      model: chosenModel,
+      model: effectiveModel,
       mode: opts.mode,
       stream: useStream,
       max_tokens: tinyLocal ? 1024 : opts.mode === "beli" ? 4096 : 8192,
@@ -567,10 +620,10 @@ export async function callChatCompletion(
     }
     const linked = createLinkedSignal(headersTimeoutMs);
     try {
-      return await fetchFn(`${cfg.baseUrl}/v1/chat/completions`, {
+      return await fetchFn(`${effectiveBaseUrl}/v1/chat/completions`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${cfg.apiKey}`,
+          Authorization: effectiveAuth,
           "Content-Type": "application/json",
           "User-Agent": "BebasAgent-IDE/1.4",
         },
@@ -579,7 +632,7 @@ export async function callChatCompletion(
       });
     } catch (err) {
       if (linked.didTimeout() && !opts.signal?.aborted) {
-        throw new Error(`Timeout menghubungi ${chosenModel} setelah ${Math.round(headersTimeoutMs / 1000)} detik. Klik Retry atau Continue.`);
+        throw new Error(`Timeout menghubungi ${effectiveModel} setelah ${Math.round(headersTimeoutMs / 1000)} detik. Klik Retry atau Continue.`);
       }
       throw err;
     } finally {
@@ -603,8 +656,9 @@ export async function callChatCompletion(
     throw new Error(`Gateway HTTP ${resp.status}: ${errText.slice(0, 300)}`);
   }
 
-  const hdrProvider = resp.headers.get("X-Bebas-Provider") || "gateway";
-  const hdrModel = resp.headers.get("X-Bebas-Model") || chosenModel;
+  const hdrProvider =
+    resp.headers.get("X-Bebas-Provider") || (directLocalModel ? "ollama-local" : "gateway");
+  const hdrModel = resp.headers.get("X-Bebas-Model") || effectiveModel;
   const hdrModule = resp.headers.get("X-Bebas-Module") || opts.mode;
   const hdrFailover = resp.headers.get("X-Bebas-Failover") === "true";
   const ctype = resp.headers.get("content-type") || "";
@@ -829,8 +883,11 @@ export async function callChatCompletion(
     finishReason,
     usedNativeTools,
     toolCalls,
-    provider: resp.headers.get("X-Bebas-Provider") || data.bebas_meta?.provider || "gateway",
-    model: resp.headers.get("X-Bebas-Model") || data.bebas_meta?.model || chosenModel,
+    provider:
+      resp.headers.get("X-Bebas-Provider") ||
+      data.bebas_meta?.provider ||
+      (directLocalModel ? "ollama-local" : "gateway"),
+    model: resp.headers.get("X-Bebas-Model") || data.bebas_meta?.model || effectiveModel,
     module: resp.headers.get("X-Bebas-Module") || data.bebas_meta?.module || opts.mode,
     failover: hdrFailover || Boolean(data.bebas_meta?.failover),
   };

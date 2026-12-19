@@ -21,7 +21,7 @@ $env:OLLAMA_MAX_LOADED_MODELS = "1"
 $logicalCores = [Environment]::ProcessorCount
 $ollamaThreads = [Math]::Max(1, $logicalCores - 1)
 $env:OLLAMA_NUM_THREAD = "$ollamaThreads"
-$affinityMask = [IntPtr](([Math]::Pow(2, $ollamaThreads)) - 1)
+$affinityMask = [IntPtr][int64]([Math]::Pow(2, $ollamaThreads) - 1)
 
 try {
   Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2 | Out-Null
